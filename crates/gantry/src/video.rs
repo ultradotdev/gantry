@@ -273,7 +273,15 @@ impl Stream {
             audio_ssrc,
         }
         .encode();
-        self.state.lock().unwrap().pending = Some(Pending { request, ssrc, audio_ssrc, connection, socket });
+        // Said before anything is sent, so that a viewer who gets this far
+        // and no further still leaves a line. Away from home the request
+        // comes from the home hub, and one lost on the way back shows as
+        // this line with no stream after it.
+        tracing::info!("{}: {} asked for a live view", self.name, request.controller_ip);
+        let pending = Pending { request, ssrc, audio_ssrc, connection, socket };
+        if let Some(unused) = self.state.lock().unwrap().pending.replace(pending) {
+            self.never_started(&unused, "it asked again");
+        }
         Ok(Some(response))
     }
 
@@ -323,8 +331,20 @@ impl Stream {
         self.stop_if(|running| running.connection == connection);
         let mut state = self.state.lock().unwrap();
         if state.pending.as_ref().is_some_and(|p| p.connection == connection) {
-            state.pending = None;
+            if let Some(unused) = state.pending.take() {
+                self.never_started(&unused, "its connection closed");
+            }
         }
+    }
+
+    /// A live view that was agreed and then not started is the trace a
+    /// failure somewhere between here and the viewer leaves.
+    fn never_started(&self, unused: &Pending, why: &str) {
+        tracing::warn!(
+            "{}: {} asked for a live view and never started it: {why}",
+            self.name,
+            unused.request.controller_ip
+        );
     }
 
     fn stop_if(&self, matches: impl Fn(&Running) -> bool) {

@@ -410,9 +410,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "gantry-hap"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "gantry-home"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "bytes",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "gantry-protect"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "bytes",
  "flate2",

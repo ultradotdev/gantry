@@ -861,10 +861,14 @@ impl Devices {
                     inner.offline.insert(id.to_owned());
                 }
             }
+            // Said once for the device and only when it changes: the
+            // console repeats the state, and a device has several of these.
+            let was = h.active.first().and_then(|iid| db.read(h.aid, *iid).ok());
             for iid in &h.active {
-                if db.set(h.aid, *iid, json!(online)) && live {
-                    tracing::info!("{} is {}", h.name, if online { "online" } else { "offline" });
-                }
+                db.set(h.aid, *iid, json!(online));
+            }
+            if live && was.is_some_and(|was| was != json!(online)) {
+                tracing::info!("{} is {}", h.name, if online { "online" } else { "offline" });
             }
         }
         let motion = if model_key == "light" { "isPirMotionDetected" } else { "isMotionDetected" };
