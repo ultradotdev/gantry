@@ -4,7 +4,8 @@
 //! last few hundred lines, so every line also goes to `gantry.log`
 //! in the state directory. The file is the owner's alone, is stamped in
 //! local time, and cannot grow without bound: at the size cap it is renamed
-//! to `gantry.log.1`, replacing the one before, and a new file begun.
+//! to `gantry.log.1` and a new file begun. The older files each move up a
+//! number, and the one past the last number kept is dropped.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -20,19 +21,47 @@ use tracing_subscriber::layer::{Context as LayerContext, Layer};
 use crate::clock;
 
 pub const FILE_NAME: &str = "gantry.log";
-/// The one older file that is kept.
-pub const ROTATED_NAME: &str = "gantry.log.1";
 
-/// Size at which the log is rotated. With one older file kept, the log
-/// never takes more than about twice this.
-const CAP: u64 = 5 * 1024 * 1024;
+/// Size at which the log is rotated.
+const CAP: u64 = 10 * 1024 * 1024;
+/// Older files kept beside the current one, so the log never takes more
+/// than about `CAP` times one more than this. A home with two dozen
+/// devices and five busy cameras wrote a little over 2 MB a day, which
+/// makes this several weeks: long enough to look back at a fault noticed
+/// on a trip once home again.
+const KEPT: usize = 9;
+
+/// The name of the older file `age` rotations back, 1 being the newest.
+fn older_name(age: usize) -> String {
+    format!("{FILE_NAME}.{age}")
+}
 
 struct Inner {
+    dir: PathBuf,
     path: PathBuf,
-    rotated: PathBuf,
     file: File,
     size: u64,
     cap: u64,
+    kept: usize,
+}
+
+impl Inner {
+    /// Moves every older file up a number, dropping the oldest, and the
+    /// current file into first place. False if the current file could not
+    /// be moved, in which case it is still the one to write to.
+    fn rotate(&self) -> bool {
+        let older = |age: usize| self.dir.join(older_name(age));
+        if self.kept == 0 {
+            return std::fs::remove_file(&self.path).is_ok();
+        }
+        // Oldest first, so that each rename lands on a name already freed
+        // (or replaces the file being dropped). A gap in the numbers is
+        // not an error: that file is simply not there to move.
+        for age in (1..self.kept).rev() {
+            let _ = std::fs::rename(older(age), older(age + 1));
+        }
+        std::fs::rename(&self.path, older(1)).is_ok()
+    }
 }
 
 #[derive(Clone)]
@@ -53,14 +82,14 @@ impl LogFile {
     /// Opens the log in the state directory, carrying on from where the
     /// last run left off.
     pub fn open(state_dir: &Path) -> Result<Self> {
-        Self::with(state_dir, CAP, clock::local_offset)
+        Self::with(state_dir, CAP, KEPT, clock::local_offset)
     }
 
-    fn with(state_dir: &Path, cap: u64, zone: fn(u64) -> i64) -> Result<Self> {
+    fn with(state_dir: &Path, cap: u64, kept: usize, zone: fn(u64) -> i64) -> Result<Self> {
         let path = state_dir.join(FILE_NAME);
         let file = open_private(&path).with_context(|| format!("opening {}", path.display()))?;
         let size = file.metadata().map_or(0, |m| m.len());
-        let inner = Inner { rotated: state_dir.join(ROTATED_NAME), path, file, size, cap };
+        let inner = Inner { dir: state_dir.to_owned(), path, file, size, cap, kept };
         Ok(Self { inner: Arc::new(Mutex::new(inner)), zone })
     }
 
@@ -70,9 +99,9 @@ impl LogFile {
         let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let length = line.len() as u64 + 1;
         if inner.size > 0 && inner.size + length > inner.cap {
-            // Rename, then start afresh. If either step fails the old
+            // Rotate, then start afresh. If either step fails the old
             // file simply keeps growing until a later line succeeds.
-            if std::fs::rename(&inner.path, &inner.rotated).is_ok() {
+            if inner.rotate() {
                 if let Ok(file) = open_private(&inner.path) {
                     inner.file = file;
                     inner.size = 0;
@@ -93,14 +122,19 @@ impl<S: Subscriber> Layer<S> for LogFile {
     }
 }
 
-/// The last `count` lines of the log, reaching back into the older file
-/// if the current one is short.
+/// The last `count` lines of the log, reaching back into the older files,
+/// newest first, for as long as it is short. Only as many files are read
+/// as the count needs.
 fn tail(state_dir: &Path, count: usize) -> Vec<String> {
     let read = |name: &str| std::fs::read(state_dir.join(name)).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let current = read(FILE_NAME).unwrap_or_default();
     let mut lines: Vec<String> = current.lines().map(str::to_owned).collect();
-    if lines.len() < count {
-        let older = read(ROTATED_NAME).unwrap_or_default();
+    for age in 1..=KEPT {
+        if lines.len() >= count {
+            break;
+        }
+        // The first number missing is where the log's history ends.
+        let Ok(older) = read(&older_name(age)) else { break };
         let mut all: Vec<String> = older.lines().map(str::to_owned).collect();
         all.append(&mut lines);
         lines = all;
@@ -186,7 +220,7 @@ mod tests {
         std::fs::write(dir.join(FILE_NAME), "earlier\n").unwrap();
         std::fs::set_permissions(dir.join(FILE_NAME), std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let log = LogFile::with(&dir, CAP, |_| -8 * 3600).unwrap();
+        let log = LogFile::with(&dir, CAP, KEPT, |_| -8 * 3600).unwrap();
         let subscriber = tracing_subscriber::registry().with(log);
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!("listening");
@@ -215,26 +249,29 @@ mod tests {
     fn the_end_of_the_log_reaches_into_the_older_file() {
         let dir = temp_dir("tail");
         assert!(tail(&dir, 5).is_empty() && show(&dir, 5, false).is_err(), "no log yet");
-        std::fs::write(dir.join(ROTATED_NAME), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join(older_name(2)), "zero\n").unwrap();
+        std::fs::write(dir.join(older_name(1)), "one\ntwo\nthree\n").unwrap();
         std::fs::write(dir.join(FILE_NAME), "four\nfive\n").unwrap();
         assert_eq!(tail(&dir, 1), ["five"]);
         assert_eq!(tail(&dir, 2), ["four", "five"]);
         assert_eq!(tail(&dir, 4), ["two", "three", "four", "five"]);
-        assert_eq!(tail(&dir, 50).len(), 5);
+        assert_eq!(tail(&dir, 6), ["zero", "one", "two", "three", "four", "five"]);
+        assert_eq!(tail(&dir, 50).len(), 6);
         assert!(show(&dir, 2, false).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn the_log_is_capped_and_keeps_one_older_file() {
+    fn the_log_is_capped_and_keeps_a_set_number_of_older_files() {
         let dir = temp_dir("cap");
-        let log = LogFile::with(&dir, 200, |_| 0).unwrap();
+        let log = LogFile::with(&dir, 200, 2, |_| 0).unwrap();
         let line = |i: usize| format!("line {i:03} {}", "x".repeat(50));
         for i in 0..40 {
             log.write(&line(i));
         }
         let current = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
-        let older = std::fs::read_to_string(dir.join(ROTATED_NAME)).unwrap();
+        let older = std::fs::read_to_string(dir.join(older_name(1))).unwrap();
+        let oldest = std::fs::read_to_string(dir.join(older_name(2))).unwrap();
         assert!(current.len() <= 200 && older.len() <= 200, "{} and {}", current.len(), older.len());
         assert!(current.ends_with(&format!("{}\n", line(39))), "the newest line is in the current file");
         // Three lines fit under the cap; the older file holds the three before.
@@ -242,19 +279,23 @@ mod tests {
         let last_older: usize = older.lines().last().unwrap()[5..8].parse().unwrap();
         let first_current: usize = current.lines().next().unwrap()[5..8].parse().unwrap();
         assert_eq!(last_older + 1, first_current, "nothing is lost at the join");
-        assert_eq!((mode(&dir.join(FILE_NAME)), mode(&dir.join(ROTATED_NAME))), (0o600, 0o600));
-        // Only ever the two files.
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let last_oldest: usize = oldest.lines().last().unwrap()[5..8].parse().unwrap();
+        let first_older: usize = older.lines().next().unwrap()[5..8].parse().unwrap();
+        assert_eq!((oldest.lines().count(), last_oldest + 1), (3, first_older), "nor between the older files");
+        assert_eq!((mode(&dir.join(FILE_NAME)), mode(&dir.join(older_name(1))), mode(&dir.join(older_name(2)))), (0o600, 0o600, 0o600));
+        // Only ever the current file and the two older ones asked for.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
 
         // A line longer than the cap is still written, alone.
         log.write(&"y".repeat(500));
         assert_eq!(std::fs::read_to_string(dir.join(FILE_NAME)).unwrap().lines().count(), 1);
 
         // A restart carries on counting from the file's real size.
-        let again = LogFile::with(&dir, 200, |_| 0).unwrap();
+        let again = LogFile::with(&dir, 200, 2, |_| 0).unwrap();
         again.write("after restart");
         assert_eq!(std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(), "after restart\n");
-        assert!(std::fs::read_to_string(dir.join(ROTATED_NAME)).unwrap().starts_with("yyy"));
+        assert!(std::fs::read_to_string(dir.join(older_name(1))).unwrap().starts_with("yyy"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
