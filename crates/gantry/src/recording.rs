@@ -539,11 +539,18 @@ async fn run(
         let name = name.clone();
         tokio::spawn(async move {
             let mut seen = Repeats::default();
+            let mut undecoded = Undecoded::default();
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                if undecoded.note(&line) {
+                    continue;
+                }
                 if seen.first(&line) {
                     tracing::warn!("{name}: recording ffmpeg: {line}");
                 }
+            }
+            if let Some(summary) = undecoded.summary() {
+                tracing::info!("{name}: recording ffmpeg: {summary}");
             }
             for (line, extra) in seen.repeated() {
                 tracing::warn!("{name}: recording ffmpeg: {line} ({extra} more like this)");
@@ -658,9 +665,72 @@ fn ffmpeg_args(format: &SelectedRecording, audio: bool) -> Vec<String> {
     args
 }
 
+/// Counts what an H.265 decoder says about pictures it cannot rebuild.
+/// A recording joins the camera's video at a keyframe, and the pictures
+/// that follow one may lean on pictures from before it, which were never
+/// sent to this decoder. It drops those and carries on, saying so in
+/// several lines every time; here they become one.
+#[derive(Default)]
+struct Undecoded {
+    complaints: u32,
+    first: Option<String>,
+    /// Whether the line before was one of these, since ffmpeg follows a
+    /// repeated line with a count rather than the line again.
+    last: bool,
+}
+
+impl Undecoded {
+    const SAID: [&'static str; 3] =
+        ["Could not find ref with POC", "Error constructing the frame RPS", "First slice in a frame missing"];
+
+    /// Takes a line of ffmpeg's and says whether it was counted here, in
+    /// which case it needs no line of its own.
+    fn note(&mut self, line: &str) -> bool {
+        let known = line.contains("[hevc @") && Self::SAID.iter().any(|said| line.contains(said));
+        self.last = known || self.last && line.contains("Last message repeated");
+        if self.last {
+            self.complaints += 1;
+            if known && self.first.is_none() {
+                self.first = line.split_once("] ").map(|(_, said)| said.to_owned());
+            }
+        }
+        self.last
+    }
+
+    fn summary(&self) -> Option<String> {
+        let first = self.first.as_deref()?;
+        Some(format!(
+            "the decoder dropped pictures it could not rebuild ({} complaints, the first: {first})",
+            self.complaints
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_decoder_s_dropped_pictures_become_one_line_and_other_complaints_still_show() {
+        let mut undecoded = Undecoded::default();
+        assert!(undecoded.summary().is_none(), "nothing to say about a clean recording");
+        let said = [
+            ("[hevc @ 0x7829029880] First slice in a frame missing.", true),
+            ("    Last message repeated 1 times", true),
+            ("[hevc @ 0x7829029c00] Could not find ref with POC 98", true),
+            ("[hevc @ 0x7829029880] Error constructing the frame RPS.", true),
+            ("[out#0/mp4 @ 0x7a08c1ca80] Error muxing a packet", false),
+            ("    Last message repeated 1 times", false),
+            ("[h264 @ 0x7829029880] First slice in a frame missing.", false),
+        ];
+        for (line, counted) in said {
+            assert_eq!(undecoded.note(line), counted, "{line}");
+        }
+        assert_eq!(
+            undecoded.summary().unwrap(),
+            "the decoder dropped pictures it could not rebuild (4 complaints, the first: First slice in a frame missing.)"
+        );
+    }
     use gantry_hap::model::WriteContext;
     use gantry_hap::recording::test_support::{selected_value, transport_answer, transport_setup_value};
     use gantry_hap::Info;
