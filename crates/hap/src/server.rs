@@ -282,10 +282,31 @@ impl Bridge {
                     let give_up = Arc::new(Notify::new());
                     shared.connections.lock().unwrap().insert(id, Slot { info, give_up: give_up.clone() });
                     let result = Connection::new(shared.clone(), stream, id, peer).run(give_up).await;
-                    shared.connections.lock().unwrap().remove(&id);
+                    let (slot, left) = {
+                        let mut connections = shared.connections.lock().unwrap();
+                        let slot = connections.remove(&id);
+                        (slot, connections.values().filter(|slot| slot.info.controller.is_some()).count())
+                    };
                     shared.db.connection_closed(id);
-                    if let Err(e) = result {
-                        tracing::debug!("connection {id} from {peer} closed: {e}");
+                    let why = ending(&result);
+                    // A hub that keeps leaving and coming back is what a
+                    // camera flickering in the Home app looks like from
+                    // here, so the home's own controllers get a line each
+                    // time. Strangers do not: anything on the network can
+                    // open a connection.
+                    match slot.filter(|slot| slot.info.controller.is_some()) {
+                        Some(slot) => {
+                            // A controller that vanishes without closing is
+                            // only noticed when something is next sent to
+                            // it, so the time can include a silent stretch.
+                            let lasted = slot.info.connected_at.elapsed().unwrap_or_default();
+                            tracing::info!(
+                                "{} disconnected after {}: {why} ({left} still connected)",
+                                peer.ip().to_canonical(),
+                                span(lasted)
+                            );
+                        }
+                        None => tracing::debug!("connection {id} from {peer} closed: {why}"),
                     }
                 });
             }
@@ -321,6 +342,33 @@ struct Request {
     path: String,
     query: String,
     body: Vec<u8>,
+}
+
+/// Why a connection ended, for the log. Which of these it was is the
+/// point: a controller that closes is behaving, one whose connection
+/// fails was cut off.
+fn ending(result: &Result<(), ConnectionError>) -> String {
+    match result {
+        Ok(()) => "it closed the connection".to_owned(),
+        Err(ConnectionError::Io(e)) => format!("the connection failed: {e}"),
+        Err(ConnectionError::Lagged) => "it fell too far behind on events and was dropped".to_owned(),
+        Err(ConnectionError::Unpaired) => "its pairing was removed".to_owned(),
+        Err(e @ (ConnectionError::BadRequest | ConnectionError::BadFrame(_))) => {
+            format!("it sent something that could not be read: {e}")
+        }
+        Err(e @ (ConnectionError::Idle | ConnectionError::MadeWay)) => format!("it {e}"),
+    }
+}
+
+/// A length of time in the two largest units that say something.
+fn span(time: Duration) -> String {
+    let seconds = time.as_secs();
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min {} s", seconds / 60, seconds % 60),
+        3600..86400 => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
+        _ => format!("{} d {} h", seconds / 86400, seconds % 86400 / 3600),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -572,6 +620,7 @@ impl Connection {
                 tracing::debug!("connection {} pair-verify exchange", self.id);
                 let session = verified.map(|v| {
                     tracing::debug!("connection {} verified as {}", self.id, v.controller_id);
+                    tracing::info!("{} connected", self.peer.ip().to_canonical());
                     if let Some(slot) = self.shared.connections.lock().unwrap().get_mut(&self.id) {
                         slot.info.controller = Some(v.controller_id.clone());
                     }
@@ -898,6 +947,23 @@ mod tests {
         let third = Tlv::new().with(tlv::STATE, &[3]).with(tlv::ENCRYPTED_DATA, &seal(&key, b"PV-Msg03", &[], &inner)).encode();
         let answer = Tlv::decode(&ask(stream, "/pair-verify", &third).await).unwrap();
         assert_eq!((answer.get_u8(tlv::STATE), answer.get_u8(tlv::ERROR)), (Some(4), None));
+    }
+
+    #[test]
+    fn a_connection_s_ending_says_who_ended_it_and_how_long_it_lasted() {
+        assert_eq!(ending(&Ok(())), "it closed the connection");
+        let reset = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset by peer");
+        assert_eq!(ending(&Err(ConnectionError::Io(reset))), "the connection failed: reset by peer");
+        assert!(ending(&Err(ConnectionError::Lagged)).contains("fell too far behind"));
+        assert_eq!(ending(&Err(ConnectionError::Unpaired)), "its pairing was removed");
+        assert!(ending(&Err(ConnectionError::BadRequest)).ends_with("could not be read: malformed request"));
+        assert!(ending(&Err(ConnectionError::Idle)).starts_with("it sent nothing for too long"));
+        assert!(ending(&Err(ConnectionError::MadeWay)).starts_with("it made way"));
+
+        let spans = [(0, "0 s"), (59, "59 s"), (60, "1 min 0 s"), (3599, "59 min 59 s"), (3600, "1 h 0 min")];
+        for (seconds, said) in spans.into_iter().chain([(86399, "23 h 59 min"), (90000, "1 d 1 h")]) {
+            assert_eq!(span(Duration::from_secs(seconds)), said);
+        }
     }
 
     #[tokio::test]
