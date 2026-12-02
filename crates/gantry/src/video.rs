@@ -145,8 +145,18 @@ struct Pending {
 struct Running {
     session_id: [u8; 16],
     connection: u64,
+    /// Why the stream was ended, for whoever ends it to fill in before
+    /// dropping this. Read by the stream's task once it has stopped.
+    why: Arc<Mutex<Option<&'static str>>>,
     /// Dropping this stops the ffmpeg process.
     _stop: oneshot::Sender<()>,
+}
+
+impl Running {
+    /// Ends the stream, saying why.
+    fn end(self, why: &'static str) {
+        *self.why.lock().unwrap() = Some(why);
+    }
 }
 
 #[derive(Default)]
@@ -217,7 +227,7 @@ pub fn install(
                         let watching = stream.state.lock().unwrap().running.is_some();
                         if watching {
                             tracing::info!("{}: ending live view: {why}", stream.name);
-                            stream.stop_if(|_| true);
+                            stream.stop_if(|_| true, why);
                         }
                     }
                 }
@@ -320,7 +330,7 @@ impl Stream {
                 }
                 self.start(pending, video, audio);
             }
-            Command::End => self.stop_if(|running| running.session_id == selected.session_id),
+            Command::End => self.stop_if(|running| running.session_id == selected.session_id, "the viewer ended it"),
             // Pausing and bitrate changes are accepted but not acted on.
             Command::Suspend | Command::Resume | Command::Reconfigure => {}
         }
@@ -328,7 +338,7 @@ impl Stream {
     }
 
     fn connection_closed(&self, connection: u64) {
-        self.stop_if(|running| running.connection == connection);
+        self.stop_if(|running| running.connection == connection, "the viewer's connection closed");
         let mut state = self.state.lock().unwrap();
         if state.pending.as_ref().is_some_and(|p| p.connection == connection) {
             if let Some(unused) = state.pending.take() {
@@ -347,11 +357,13 @@ impl Stream {
         );
     }
 
-    fn stop_if(&self, matches: impl Fn(&Running) -> bool) {
+    fn stop_if(&self, matches: impl Fn(&Running) -> bool, why: &'static str) {
         let mut state = self.state.lock().unwrap();
         if state.running.as_ref().is_some_and(matches) {
             // Dropping the sender signals the process task to kill ffmpeg.
-            state.running = None;
+            if let Some(running) = state.running.take() {
+                running.end(why);
+            }
         }
     }
 
@@ -362,10 +374,14 @@ impl Stream {
         };
         let (stop, mut stopped) = oneshot::channel::<()>();
         let session_id = pending.request.session_id;
+        let why = Arc::new(Mutex::new(None));
         {
             let mut state = self.state.lock().unwrap();
             // Replacing a previous stream drops its sender, which stops it.
-            state.running = Some(Running { session_id, connection: pending.connection, _stop: stop });
+            let running = Running { session_id, connection: pending.connection, why: why.clone(), _stop: stop };
+            if let Some(previous) = state.running.replace(running) {
+                previous.end("another live view of this camera was started");
+            }
         }
         self.set_status(camera::STATUS_IN_USE);
 
@@ -376,10 +392,13 @@ impl Stream {
             let began = std::time::Instant::now();
             let progress = Arc::new(Progress::default());
             stream.run(&pending, &video, audio, feed, &mut stopped, &progress).await;
-            // Whether video actually flowed, which other lines cannot say.
+            // Who ended it, and whether video actually flowed, which other
+            // lines cannot say. With no reason given, nobody asked for the
+            // end: the video stopped by itself, and a line above says how.
+            let why = why.lock().unwrap().unwrap_or("the video stopped by itself");
             tracing::info!(
-                "{}: stream to {viewer} stopped after {:.0} s: the camera supplied {} kB; ffmpeg sent {} frames, {} kB; \
-                 the viewer sent back {} reports ({}) and {} packets of sound",
+                "{}: stream to {viewer} stopped after {:.0} s: {why}; the camera supplied {} kB; ffmpeg sent {} frames, \
+                 {} kB; the viewer sent back {} reports ({}) and {} packets of sound",
                 stream.name,
                 began.elapsed().as_secs_f64(),
                 progress.received.load(Ordering::Relaxed) / 1000,

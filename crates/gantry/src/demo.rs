@@ -279,7 +279,7 @@ impl Fleet {
                         }
                     }
                     44 if watching.take().is_some() => {
-                        tracing::info!("{name}: stream to {viewer} stopped after 32 s: the camera supplied 3100 kB; ffmpeg sent 960 frames, 2900 kB");
+                        tracing::info!("{name}: stream to {viewer} stopped after 32 s: the viewer ended it; the camera supplied 3100 kB; ffmpeg sent 960 frames, 2900 kB");
                     }
                     _ => {}
                 }
