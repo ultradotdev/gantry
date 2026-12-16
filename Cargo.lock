@@ -759,6 +759,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "gantry-hap",
+ "gantry-onvif",
  "gantry-protect",
  "libc",
  "qrcode",
@@ -772,6 +773,29 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
+name = "gantry-onvif"
+version = "0.1.10"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "gantry-protect",
+ "getrandom 0.4.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "md-5",
+ "rcgen",
+ "roxmltree",
+ "rustls",
+ "sha1",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
  "zeroize",
 ]
 
@@ -1135,6 +1159,16 @@ checksum = "dc044e573034e3d1f65e0fcee4467a6dc5720951cdb7ac2d16a32301ca9b4a29"
 dependencies = [
  "nix 0.32.0",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -1784,6 +1818,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

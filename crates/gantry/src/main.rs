@@ -15,6 +15,8 @@ mod keychain;
 mod launchd;
 mod logbuf;
 mod logfile;
+#[cfg(feature = "onvif")]
+mod onvif_check;
 mod overrides;
 mod password;
 mod protect_bridge;
@@ -83,6 +85,26 @@ Options:
   --channel N       protect-feed: which quality, 0 being the best (default 0)
   --lens N          protect-feed: which lens of a multi-lens camera (default 0)";
 
+/// What a build with ONVIF switched on adds to the help.
+#[cfg(feature = "onvif")]
+const ONVIF_HELP: &str = "
+
+In this beta build only:
+  onvif-check
+           look for ONVIF cameras on the network; with --address and --user,
+           ask one camera what it offers, over TLS to a certificate you
+           have confirmed. Nothing on the camera is changed
+  --address HOST    the camera to ask, as an address or address:port
+  --user NAME       a user on the camera; its password is asked for
+                    (--stdin reads it from standard input instead)
+  --fingerprint F   the camera's certificate, as the first run shows it
+  --plain-http      use plain HTTP with a camera that has no TLS. The
+                    password is still not sent, but a digest of it is
+  --save DIR        also keep the camera's answers, unmasked, in DIR
+  --unmasked        print addresses and the serial number in full";
+#[cfg(not(feature = "onvif"))]
+const ONVIF_HELP: &str = "";
+
 enum Command {
     Setup,
     Tui,
@@ -98,6 +120,8 @@ enum Command {
     ProtectCheck,
     ProtectCapture,
     ProtectFeed,
+    #[cfg(feature = "onvif")]
+    OnvifCheck,
 }
 
 struct Args {
@@ -117,6 +141,20 @@ struct Args {
     camera: Option<String>,
     channel: u8,
     lens: u8,
+    #[cfg(feature = "onvif")]
+    onvif: OnvifArgs,
+}
+
+/// What `onvif-check` was asked, in builds that have it.
+#[cfg(feature = "onvif")]
+#[derive(Default)]
+struct OnvifArgs {
+    address: Option<String>,
+    user: Option<String>,
+    save: Option<PathBuf>,
+    unmasked: bool,
+    fingerprint: Option<String>,
+    plain_http: bool,
 }
 
 fn default_state_dir() -> Result<PathBuf> {
@@ -141,6 +179,8 @@ fn parse_args(input: impl IntoIterator<Item = String>) -> Result<Args> {
         camera: None,
         channel: 0,
         lens: 0,
+        #[cfg(feature = "onvif")]
+        onvif: OnvifArgs::default(),
     };
     let mut input = input.into_iter();
     while let Some(arg) = input.next() {
@@ -168,6 +208,25 @@ fn parse_args(input: impl IntoIterator<Item = String>) -> Result<Args> {
             "protect-check" => args.command = Command::ProtectCheck,
             "protect-capture" => args.command = Command::ProtectCapture,
             "protect-feed" => args.command = Command::ProtectFeed,
+            #[cfg(feature = "onvif")]
+            "onvif-check" => args.command = Command::OnvifCheck,
+            #[cfg(feature = "onvif")]
+            "--address" => args.onvif.address = Some(value()?),
+            #[cfg(feature = "onvif")]
+            "--user" => args.onvif.user = Some(value()?),
+            #[cfg(feature = "onvif")]
+            "--save" => args.onvif.save = Some(value()?.into()),
+            #[cfg(feature = "onvif")]
+            "--unmasked" => args.onvif.unmasked = true,
+            #[cfg(feature = "onvif")]
+            "--fingerprint" => args.onvif.fingerprint = Some(value()?),
+            #[cfg(feature = "onvif")]
+            "--plain-http" => args.onvif.plain_http = true,
+            // Said plainly, since issues and notes for testers name the command.
+            #[cfg(not(feature = "onvif"))]
+            "onvif-check" => bail!(
+                "this build of Gantry does not include onvif-check. ONVIF support is unfinished and is left out of releases for now"
+            ),
             "--camera" => args.camera = Some(value()?),
             "--lens" => args.lens = value()?.parse().context("--lens expects a small number")?,
             "--channel" => args.channel = value()?.parse().context("--channel expects a small number")?,
@@ -186,7 +245,7 @@ fn parse_args(input: impl IntoIterator<Item = String>) -> Result<Args> {
                 std::process::exit(0);
             }
             "--help" | "-h" => {
-                println!("gantry {}\n\n{HELP}", env!("CARGO_PKG_VERSION"));
+                println!("gantry {}\n\n{HELP}{ONVIF_HELP}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             other => bail!("unknown argument {other}; try --help"),
@@ -257,6 +316,16 @@ fn main() -> Result<()> {
             args.lens,
             args.seconds,
         )),
+        #[cfg(feature = "onvif")]
+        Command::OnvifCheck => tokio::runtime::Runtime::new()?.block_on(onvif_check::run(onvif_check::Options {
+            address: args.onvif.address.as_deref(),
+            user: args.onvif.user.as_deref(),
+            stdin: args.stdin,
+            fingerprint: args.onvif.fingerprint.as_deref(),
+            plain_http: args.onvif.plain_http,
+            save: args.onvif.save.as_deref(),
+            unmasked: args.onvif.unmasked,
+        })),
         Command::Daemon => {
             let logs = logbuf::LogBuffer::new();
             // The log file lives in the state directory, which holds
@@ -331,5 +400,35 @@ mod tests {
             assert!(require_setup(&parse(&words).unwrap()).is_ok());
         }
         assert!(parse(&["--listen"]).is_err());
+    }
+
+    #[cfg(feature = "onvif")]
+    #[test]
+    fn a_beta_build_parses_the_onvif_check() {
+        let check = parse(&["onvif-check", "--address", "192.0.2.10:8000", "--user", "viewer", "--save", "/x", "--unmasked"]).unwrap();
+        assert!(matches!(check.command, Command::OnvifCheck) && check.onvif.unmasked);
+        let asked = &check.onvif;
+        assert_eq!((asked.address.as_deref(), asked.user.as_deref()), (Some("192.0.2.10:8000"), Some("viewer")));
+        assert_eq!(asked.save, Some(PathBuf::from("/x")));
+        let find = parse(&["onvif-check"]).unwrap();
+        assert!(find.onvif.address.is_none() && !find.onvif.unmasked && parse(&["onvif-check", "--address"]).is_err());
+        // Plain HTTP is never the default: it has to be asked for.
+        assert!(!find.onvif.plain_http && find.onvif.fingerprint.is_none() && !asked.plain_http);
+        let plain = parse(&["onvif-check", "--address", "192.0.2.10", "--user", "viewer", "--plain-http"]).unwrap();
+        let pinned = parse(&["onvif-check", "--fingerprint", "x"]).unwrap();
+        assert!(plain.onvif.plain_http && pinned.onvif.fingerprint.as_deref() == Some("x"));
+        assert!(ONVIF_HELP.contains("onvif-check") && !HELP.contains("onvif"));
+    }
+
+    #[cfg(not(feature = "onvif"))]
+    #[test]
+    fn a_release_build_has_no_onvif_check_and_says_so() {
+        let said = parse(&["onvif-check"]).err().unwrap().to_string();
+        assert!(said.contains("does not include onvif-check") && said.contains("left out of releases"), "{said}");
+        // Its options are not quietly accepted either.
+        for option in ["--address", "--user", "--fingerprint", "--plain-http", "--save", "--unmasked"] {
+            assert!(parse(&[option, "x"]).err().unwrap().to_string().contains("unknown argument"), "{option}");
+        }
+        assert!(ONVIF_HELP.is_empty() && !HELP.contains("onvif"));
     }
 }

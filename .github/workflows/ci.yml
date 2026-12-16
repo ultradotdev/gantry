@@ -40,6 +40,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked
       - name: Test
         run: cargo test --workspace --locked
+      # ONVIF is left out of releases while it is unfinished. It is built
+      # and tested here all the same, so it cannot rot behind its switch.
+      - name: Lint with ONVIF switched on
+        run: cargo clippy --workspace --all-targets --locked --features gantry-home/onvif
+      - name: Test with ONVIF switched on
+        run: cargo test --workspace --locked --features gantry-home/onvif
       - name: Release build for both Mac architectures
         run: |
           rustup target add x86_64-apple-darwin
