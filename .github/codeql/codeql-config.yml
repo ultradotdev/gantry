@@ -1,6 +1,6 @@
 name: Gantry
 
-# Two files are left out of scanning, and only these two. Each holds one
+# Three files are left out of scanning, and only these three. Each holds one
 # kind of line that a scanner cannot tell from a mistake, kept apart from
 # everything else so that the rules stay on for the rest of the code.
 # Each file's own header says what may live in it.
@@ -13,3 +13,8 @@ paths-ignore:
   # is in use. The scanner reads an account name as sensitive; no
   # password, key or token is ever passed to this file.
   - crates/gantry/src/account_lines.rs
+  # The two hash calls HTTP digest sign-in is defined with (MD5 and
+  # SHA-256), which ONVIF cameras require. The camera password goes into
+  # them because the protocol says so; nothing is stored. The scanner
+  # reads a password in a fast hash as weak password storage.
+  - crates/onvif/src/digest_hash.rs

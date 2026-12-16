@@ -15,6 +15,7 @@ mod keychain;
 mod launchd;
 mod logbuf;
 mod logfile;
+mod onvif_check;
 mod overrides;
 mod password;
 mod protect_bridge;
@@ -61,6 +62,10 @@ Commands:
            record Protect's inventory and live updates to files for development
   protect-feed
            record a few seconds of a camera's native live feed for development
+  onvif-check
+           look for ONVIF cameras on the network; with --address and --user,
+           ask one camera what it offers, over TLS to a certificate you
+           have confirmed. Nothing on the camera is changed
 
 Options:
   --state-dir DIR   where config.toml, pairing state and the control socket live
@@ -75,7 +80,14 @@ Options:
   --user-agent      service, setup: a per-user agent, which needs no sudo but only
                     runs while you are logged in at the screen. The default
                     is a system service that runs as you from boot
-  --stdin           unlock: read the password from standard input instead
+  --stdin           unlock, onvif-check: read the password from standard input instead
+  --address HOST    onvif-check: the camera to ask, as an address or address:port
+  --user NAME       onvif-check: a user on the camera; its password is asked for
+  --fingerprint F   onvif-check: the camera's certificate, as the first run shows it
+  --plain-http      onvif-check: use plain HTTP with a camera that has no TLS.
+                    The password is still not sent, but a digest of it is
+  --save DIR        onvif-check: also keep the camera's answers, unmasked, in DIR
+  --unmasked        onvif-check: print addresses and the serial number in full
   --follow, -f      logs: keep printing new lines until interrupted
   --lines N, -n N   logs: how many lines to print first (default 40)
   --seconds N       protect-capture, protect-feed: how long to record (default 120)
@@ -98,6 +110,7 @@ enum Command {
     ProtectCheck,
     ProtectCapture,
     ProtectFeed,
+    OnvifCheck,
 }
 
 struct Args {
@@ -117,6 +130,12 @@ struct Args {
     camera: Option<String>,
     channel: u8,
     lens: u8,
+    address: Option<String>,
+    user: Option<String>,
+    save: Option<PathBuf>,
+    unmasked: bool,
+    fingerprint: Option<String>,
+    plain_http: bool,
 }
 
 fn default_state_dir() -> Result<PathBuf> {
@@ -141,6 +160,12 @@ fn parse_args(input: impl IntoIterator<Item = String>) -> Result<Args> {
         camera: None,
         channel: 0,
         lens: 0,
+        address: None,
+        user: None,
+        save: None,
+        unmasked: false,
+        fingerprint: None,
+        plain_http: false,
     };
     let mut input = input.into_iter();
     while let Some(arg) = input.next() {
@@ -168,6 +193,13 @@ fn parse_args(input: impl IntoIterator<Item = String>) -> Result<Args> {
             "protect-check" => args.command = Command::ProtectCheck,
             "protect-capture" => args.command = Command::ProtectCapture,
             "protect-feed" => args.command = Command::ProtectFeed,
+            "onvif-check" => args.command = Command::OnvifCheck,
+            "--address" => args.address = Some(value()?),
+            "--user" => args.user = Some(value()?),
+            "--save" => args.save = Some(value()?.into()),
+            "--unmasked" => args.unmasked = true,
+            "--fingerprint" => args.fingerprint = Some(value()?),
+            "--plain-http" => args.plain_http = true,
             "--camera" => args.camera = Some(value()?),
             "--lens" => args.lens = value()?.parse().context("--lens expects a small number")?,
             "--channel" => args.channel = value()?.parse().context("--channel expects a small number")?,
@@ -257,6 +289,15 @@ fn main() -> Result<()> {
             args.lens,
             args.seconds,
         )),
+        Command::OnvifCheck => tokio::runtime::Runtime::new()?.block_on(onvif_check::run(onvif_check::Options {
+            address: args.address.as_deref(),
+            user: args.user.as_deref(),
+            stdin: args.stdin,
+            fingerprint: args.fingerprint.as_deref(),
+            plain_http: args.plain_http,
+            save: args.save.as_deref(),
+            unmasked: args.unmasked,
+        })),
         Command::Daemon => {
             let logs = logbuf::LogBuffer::new();
             // The log file lives in the state directory, which holds
@@ -317,6 +358,16 @@ mod tests {
         let detached = parse(&["daemon", "--detached", "--listen", "127.0.0.1:1"]).unwrap();
         assert!(detached.detached && detached.listen_given);
         assert!(matches!(parse(&["unlock", "--stdin"]).unwrap(), Args { command: Command::Unlock, stdin: true, .. }));
+        let check = parse(&["onvif-check", "--address", "192.0.2.10:8000", "--user", "viewer", "--save", "/x", "--unmasked"]).unwrap();
+        assert!(matches!(check.command, Command::OnvifCheck) && check.unmasked);
+        assert_eq!((check.address.as_deref(), check.user.as_deref(), check.save), (Some("192.0.2.10:8000"), Some("viewer"), Some(PathBuf::from("/x"))));
+        let find = parse(&["onvif-check"]).unwrap();
+        assert!(find.address.is_none() && !find.unmasked && parse(&["onvif-check", "--address"]).is_err());
+        // Plain HTTP is never the default: it has to be asked for.
+        assert!(!find.plain_http && find.fingerprint.is_none() && !check.plain_http);
+        let plain = parse(&["onvif-check", "--address", "192.0.2.10", "--user", "viewer", "--plain-http"]).unwrap();
+        let pinned = parse(&["onvif-check", "--fingerprint", "x"]).unwrap();
+        assert!(plain.plain_http && pinned.fingerprint.as_deref() == Some("x"));
         assert!(parse(&["bogus"]).is_err());
         // Looking at an installation that is not there is one plain message.
         for looking in [&["service", "status"][..], &["logs"], &["unlock"], &["tui"], &[]] {

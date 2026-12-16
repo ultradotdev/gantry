@@ -11,5 +11,5 @@ mod updates;
 
 pub use client::{Client, Error, Talkback};
 pub use livestream::{Decoder, FeedError, FeedOptions, FrameCounts, Livestream, Segment};
-pub use tls::{fetch_fingerprint, BadFingerprint, Fingerprint};
+pub use tls::{connect as connect_pinned, fetch_fingerprint, BadFingerprint, Fingerprint};
 pub use updates::{decode_packet, DecodeError, Update, UpdateStream};
