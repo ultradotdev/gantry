@@ -11,12 +11,18 @@ readme = "../../README.md"
 name = "gantry"
 path = "src/main.rs"
 
+[features]
+# ONVIF cameras: unfinished and untested on real cameras, so it is left
+# out of the command unless a build asks for it. Releases do not; beta
+# builds for people testing with their own cameras do.
+onvif = ["dep:gantry-onvif"]
+
 [dependencies]
 bytes = "1.12.1"
 anyhow = "1.0.104"
 libc = "0.2.191"
 gantry-hap = { version = "0.1.10", path = "../hap" }
-gantry-onvif = { version = "0.1.10", path = "../onvif" }
+gantry-onvif = { version = "0.1.10", path = "../onvif", optional = true }
 gantry-protect = { version = "0.1.10", path = "../protect" }
 qrcode = { version = "0.15.0", default-features = false }
 ratatui = "0.30.2"

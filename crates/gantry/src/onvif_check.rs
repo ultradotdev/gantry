@@ -233,7 +233,7 @@ async fn streams(camera: &mut Camera, namespace: &str, title: &str, host: &str, 
 /// be read is said to be so, and the rest is still asked for.
 async fn report(camera: &mut Camera, host: &str, secure: bool, unmasked: bool) -> Result<String> {
     let mut out = String::new();
-    let _ = writeln!(out, "Gantry {} ONVIF check", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "Gantry {} ONVIF check (beta build)", env!("CARGO_PKG_VERSION"));
     if !unmasked {
         let _ = writeln!(out, "Addresses and the serial number are masked. Stream names are the camera's own, so read it over before sharing.");
     }
