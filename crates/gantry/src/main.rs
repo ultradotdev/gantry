@@ -225,7 +225,7 @@ fn parse_args(input: impl IntoIterator<Item = String>) -> Result<Args> {
             // Said plainly, since issues and notes for testers name the command.
             #[cfg(not(feature = "onvif"))]
             "onvif-check" => bail!(
-                "this build of Gantry does not include onvif-check. ONVIF support is unfinished and only in beta builds"
+                "this build of Gantry does not include onvif-check. ONVIF support is unfinished and is left out of releases for now"
             ),
             "--camera" => args.camera = Some(value()?),
             "--lens" => args.lens = value()?.parse().context("--lens expects a small number")?,
@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn a_release_build_has_no_onvif_check_and_says_so() {
         let said = parse(&["onvif-check"]).err().unwrap().to_string();
-        assert!(said.contains("does not include onvif-check") && said.contains("beta builds"), "{said}");
+        assert!(said.contains("does not include onvif-check") && said.contains("left out of releases"), "{said}");
         // Its options are not quietly accepted either.
         for option in ["--address", "--user", "--fingerprint", "--plain-http", "--save", "--unmasked"] {
             assert!(parse(&[option, "x"]).err().unwrap().to_string().contains("unknown argument"), "{option}");
